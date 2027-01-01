@@ -10,7 +10,7 @@ android {
         applicationId = "com.jarvas.assistant"
         minSdk = 26
         targetSdk = 35
-        versionCode = 103001
+        versionCode = 3
         versionName = "10.30.1"
     }
     buildFeatures { compose = true }
