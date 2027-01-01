@@ -27,17 +27,21 @@ jobs:
           gradle-version: '8.7'
 
       - name: Build Debug APK
-        run: gradle assembleDebug
+        run: gradle assembleDebug --stacktrace
+
+      - name: Rename APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk Jarvas-10.30.1-PoweredByJilowa.apk
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Jarvas-10.30.1-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: Jarvas-10.30.1-PoweredByJilowa
+          path: Jarvas-10.30.1-PoweredByJilowa.apk
 
       - name: Release APK on GitHub
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v10.30.1-${{ github.run_number }}
-          name: Jarvas 10.30.1 Build #${{ github.run_number }}
-          files: app/build/outputs/apk/debug/app-debug.apk
+          name: Jarvas 10.30.1 (Powered by Jilowa) #${{ github.run_number }}
+          body: "Jarvas 10.30.1 APK with Jarvis Cyber-Core Icon & Powered by Jilowa branding."
+          files: Jarvas-10.30.1-PoweredByJilowa.apk
