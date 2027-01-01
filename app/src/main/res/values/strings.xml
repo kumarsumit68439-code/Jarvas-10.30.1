@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Jarvas 10.30.1</string>
+    <string name="a11y_description">Lets Jarvas tap, scroll, type and navigate only when you give a command. It can read on-screen content to do this. You can turn it off at any time.</string>
+</resources>
