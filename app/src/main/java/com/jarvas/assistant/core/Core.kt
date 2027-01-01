@@ -98,7 +98,7 @@ class Executor(private val c: Context) {
                 when (a.app.lowercase()) {
                     "youtube" -> start(Intent(Intent.ACTION_VIEW, Uri.parse("https://youtube.com")).setPackage("com.google.android.youtube")) ||
                         start(Intent(Intent.ACTION_VIEW, Uri.parse("https://youtube.com")))
-                    "instagram" -> start(Intent(Intent.ACTION_VIEW, Uri.parse("https://instagram.com{a.query.replace(" ", "")}/")).setPackage("com.instagram.android")) ||
+                    "instagram" -> start(Intent(Intent.ACTION_VIEW, Uri.parse("https://instagram.com")).setPackage("com.instagram.android")) ||
                         openApp("instagram")
                     "spotify" -> start(Intent(Intent.ACTION_SEARCH).setPackage("com.spotify.music").putExtra(SearchManager.QUERY, a.query))
                     else -> start(Intent(Intent.ACTION_VIEW, Uri.parse("https://google.com")))
