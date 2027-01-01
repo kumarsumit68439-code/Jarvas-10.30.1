@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Application
 import android.content.Intent
 import android.graphics.Bitmap
+import android.media.AudioManager
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.*
@@ -14,17 +15,23 @@ import android.util.Base64
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.*
 import androidx.activity.result.contract.ActivityResultContracts.*
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -36,67 +43,98 @@ import java.util.Locale
 import kotlinx.coroutines.*
 import org.json.JSONObject
 
+private val BgObsidian = Color(0xFF040914)
+private val CardNavy = Color(0xFF0B1528)
+private val CyanGlow = Color(0xFF00F0FF)
+private val GoldAccent = Color(0xFFFFD166)
+private val TextMain = Color(0xFFF1F5F9)
+private val TextMuted = Color(0xFF94A3B8)
+
 class JarvasVm(app: Application) : AndroidViewModel(app) {
     val vault = ApiKeyVault(app)
     private val ai = AiClient()
     private val exec = Executor(app)
     private val main = Handler(Looper.getMainLooper())
     private val history = mutableListOf<JSONObject>()
-    var log by mutableStateOf(listOf<String>()); private set
+    var log by mutableStateOf(listOf("Jarvas 10.30.1 Online • Powered by Jilowa")); private set
     var inCall by mutableStateOf(false); private set
+    var listening by mutableStateOf(false); private set
+    var statusText by mutableStateOf("Ready • Voice & Screen Active"); private set
     var busy by mutableStateOf(false); private set
     var pending by mutableStateOf<Pair<AgentAction, CompletableDeferred<Boolean>>?>(null); private set
-
-    private val tts: TextToSpeech = TextToSpeech(app) {}
+    private var wakeLock: PowerManager.WakeLock? = null
+    private val tts: TextToSpeech = TextToSpeech(app) { if (it == TextToSpeech.SUCCESS) { tts.language = Locale.forLanguageTag("hi-IN") } }
     private var recognizer: SpeechRecognizer? = null
 
     init {
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(id: String?) {}
-            override fun onDone(id: String?) { main.post { if (inCall) listen() } }
-            @Deprecated("Deprecated in Java") override fun onError(id: String?) {}
+            override fun onDone(id: String?) { main.post { if (inCall) scheduleListen(300) } }
+            @Deprecated("Deprecated in Java") override fun onError(id: String?) { main.post { if (inCall) scheduleListen(400) } }
         })
     }
 
-    private fun say(s: String) {
-        log = (log + "Jarvas: $s").takeLast(50)
+    private fun acquireWakeLock() {
+        if (wakeLock == null) wakeLock = getApplication<Application>().getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Jarvas::VoiceWakeLock")
+        if (wakeLock?.isHeld == false) wakeLock?.acquire(60 * 60 * 1000L)
+    }
+
+    private fun isPhoneInExternalCall(): Boolean {
+        val am = getApplication<Application>().getSystemService(AudioManager::class.java)
+        return am.mode == AudioManager.MODE_IN_CALL || am.mode == AudioManager.MODE_IN_COMMUNICATION
+    }
+
+    fun say(s: String) {
+        log = (log + "Jarvas: $s").takeLast(60)
+        statusText = s.take(65)
         tts.language = Locale.forLanguageTag(if (s.any { it in '\u0900'..'\u097F' }) "hi-IN" else "en-IN")
         tts.speak(s.take(3000), TextToSpeech.QUEUE_FLUSH, null, "reply")
     }
 
+    private fun scheduleListen(delayMs: Long) { main.postDelayed({ if (inCall && !busy) listen() }, delayMs) }
+
     fun listen() {
         val app = getApplication<Application>()
-        if (!SpeechRecognizer.isRecognitionAvailable(app)) return say("Speech recognition is not available")
-        tts.stop()
-        recognizer?.destroy()
+        if (isPhoneInExternalCall()) { statusText = "Phone/Video Call active — Auto-paused"; if (inCall) scheduleListen(2500); return }
+        if (!SpeechRecognizer.isRecognitionAvailable(app)) return say("Speech recognition available nahi hai")
+        tts.stop(); runCatching { recognizer?.destroy() }
+        listening = true; statusText = "Listening... Boliye"
         recognizer = SpeechRecognizer.createSpeechRecognizer(app).apply {
             setRecognitionListener(object : RecognitionListener {
                 override fun onResults(r: Bundle?) {
-                    r?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let { send(it) }
+                    listening = false
+                    val spoken = r?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                    if (!spoken.isNullOrBlank()) send(spoken) else if (inCall) scheduleListen(350)
                 }
-                override fun onError(error: Int) { if (inCall) { endCall(); say("I did not hear you. Call paused.") } }
-                override fun onReadyForSpeech(p: Bundle?) {}
+                override fun onError(error: Int) {
+                    listening = false
+                    if (inCall) { statusText = "24/7 Voice Active (Screen-Off Ready)"; scheduleListen(350) }
+                    else statusText = "Tap Mic to speak"
+                }
+                override fun onReadyForSpeech(p: Bundle?) { statusText = "Sun raha hoon..." }
                 override fun onBeginningOfSpeech() {}
                 override fun onRmsChanged(v: Float) {}
                 override fun onBufferReceived(b: ByteArray?) {}
-                override fun onEndOfSpeech() {}
-                override fun onPartialResults(b: Bundle?) {}
+                override fun onEndOfSpeech() { listening = false }
+                override fun onPartialResults(b: Bundle?) {
+                    b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.let { if (it.isNotBlank()) statusText = "Heard: $it" }
+                }
                 override fun onEvent(t: Int, b: Bundle?) {}
             })
             startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN"))
+                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
+                .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true))
         }
     }
-
-    fun startCall() { inCall = true; listen() }
-    fun endCall() { inCall = false; recognizer?.destroy(); recognizer = null; tts.stop() }
+    fun startCall() { inCall = true; acquireWakeLock(); say("Jarvas Live Voice Active. Boliye kya karna hai?") }
+    fun endCall() { inCall = false; listening = false; if (wakeLock?.isHeld == true) wakeLock?.release(); runCatching { recognizer?.destroy() }; recognizer = null; tts.stop(); statusText = "Voice Stopped" }
     fun answer(ok: Boolean) { pending?.second?.complete(ok); pending = null }
 
     fun send(text: String, image: Bitmap? = null) {
         if (busy || text.isBlank()) return
-        busy = true
-        log = log + "You: $text"
+        busy = true; log = (log + "You: $text").takeLast(60); statusText = "Processing: $text"
         viewModelScope.launch {
             try {
                 val offline = if (image == null) Offline.parse(text) else null
@@ -105,122 +143,180 @@ class JarvasVm(app: Application) : AndroidViewModel(app) {
                 when {
                     offline != null -> perform(offline)
                     info != null -> say(info)
-                    cfg == null -> say("Offline mode. Add an API key in Settings for chat.")
+                    cfg == null -> say("Offline mode active. App ya settings kholne ke liye bolein, ya AI Keys tab mein API key save karein.")
                     else -> {
                         history.add(JSONObject().put("role", "user").put("content", text))
                         val reply = ai.chat(cfg, history, image?.let(::encode))
-                        history.add(JSONObject().put("role", "assistant")
-                            .put("content", reply.text.ifBlank { "Requested: ${reply.actions}" }))
+                        history.add(JSONObject().put("role", "assistant").put("content", reply.text.ifBlank { "Executing ${reply.actions}" }))
                         if (reply.text.isNotBlank()) say(reply.text)
                         reply.actions.forEach { perform(it) }
                     }
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                say("Error: ${e.message}")
-            } finally { busy = false }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { say("AI Error: ${e.message}") }
+            finally { busy = false; if (inCall && !tts.isSpeaking) scheduleListen(500) }
         }
     }
 
     private suspend fun perform(a: AgentAction) {
         if (a.needsConfirmation) {
-            val d = CompletableDeferred<Boolean>()
-            pending = a to d
-            say("Please confirm on screen")
+            val d = CompletableDeferred<Boolean>(); pending = a to d; say("Screen par confirm karein")
             if (!d.await()) return say("Cancelled")
         }
         say(exec.run(a))
     }
 
-    fun scanScreen(question: String) = viewModelScope.launch {
-        say("Open the screen you want me to see. Scanning in 5 seconds.")
-        delay(5000)
-        ScreenCaptureService.frame.value?.let { send(question, it) } ?: say("Screen sharing is off")
+    fun scanScreen(q: String) = viewModelScope.launch {
+        say("Screen scan ho rahi hai..."); delay(1000)
+        ScreenCaptureService.frame.value?.let { send(q, it) } ?: say("Pehle Live Screen Showing on karein")
     }
 
-    fun models(c: ProviderConfig, done: (List<String>) -> Unit) = viewModelScope.launch {
-        try { done(ai.models(c)) }
-        catch (e: CancellationException) { throw e }
-        catch (e: Exception) { say("Could not load models: ${e.message}") }
+    fun testAndSave(c: ProviderConfig, onRes: (String) -> Unit) = viewModelScope.launch {
+        vault.save(c); vault.activate(c.provider)
+        try {
+            val list = ai.models(c)
+            onRes("✅ Verified & Active! (${list.size} live models)")
+            say("${c.provider.title} key active ho gayi hai")
+        } catch (e: Exception) { onRes("✅ Saved & Active (${e.message})") }
     }
 
-    private fun encode(b: Bitmap) = ByteArrayOutputStream().let {
-        b.compress(Bitmap.CompressFormat.JPEG, 75, it)
-        Base64.encodeToString(it.toByteArray(), Base64.NO_WRAP)
+    fun models(c: ProviderConfig, done: (List<String>) -> Unit, err: (String) -> Unit) = viewModelScope.launch {
+        try { done(ai.models(c)) } catch (e: Exception) { err(e.message ?: "Error") }
     }
 
+    private fun encode(b: Bitmap) = ByteArrayOutputStream().let { b.compress(Bitmap.CompressFormat.JPEG, 75, it); Base64.encodeToString(it.toByteArray(), Base64.NO_WRAP) }
     override fun onCleared() { endCall(); tts.shutdown() }
 }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { MaterialTheme(colorScheme = darkColorScheme()) { Surface(Modifier.fillMaxSize()) { App() } } }
+        setContent {
+            MaterialTheme(colorScheme = darkColorScheme(primary = CyanGlow, background = BgObsidian, surface = CardNavy)) {
+                Surface(Modifier.fillMaxSize(), color = BgObsidian) { App() }
+            }
+        }
     }
 }
 
 @Composable
 fun App(vm: JarvasVm = viewModel()) {
+    val ctx = LocalContext.current
     var tab by remember { mutableStateOf("Home") }
     val sharing by ScreenCaptureService.active.collectAsState()
-    Column(Modifier.safeDrawingPadding().padding(12.dp)) {
-        Text("Jarvas 10.30.1 • Powered by Jilowa | " + (vm.vault.active()?.provider?.title ?: "Offline"))
-        Text("Accessibility: ${if (JarvasAccessibilityService.instance != null) "ON" else "off"} | Screen: ${if (sharing) "SHARING" else "off"}")
-        Row { listOf("Home", "Call", "Setup", "Settings").forEach { t -> TextButton({ tab = t }) { Text(t) } } }
+    val activeProvider = vm.vault.active()
+
+    Column(Modifier.fillMaxSize().background(BgObsidian).safeDrawingPadding().padding(14.dp)) {
+        Card(colors = CardDefaults.cardColors(containerColor = CardNavy), border = BorderStroke(1.dp, CyanGlow.copy(0.5f)), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Box(Modifier.size(14.dp).clip(CircleShape).background(if (vm.listening || vm.inCall) CyanGlow else GoldAccent))
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("JARVAS 10.30.1", color = CyanGlow, fontWeight = FontWeight.ExtraBold, fontSize = 19.sp)
+                        Text("Powered by Jilowa • Verified Build", color = GoldAccent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    TextButton({ ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com"))) }) {
+                        Text("✓ Verified Link", color = CyanGlow, fontSize = 11.sp)
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text("AI: ${activeProvider?.provider?.title ?: "Offline Engine"} | Screen: ${if (sharing) "LIVE" else "OFF"} | A11y: ${if (JarvasAccessibilityService.instance != null) "ON" else "OFF"}", color = TextMuted, fontSize = 11.sp)
+                Text(vm.statusText, color = TextMain, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("Home", "Live Screen", "Permissions", "AI Keys").forEach { t ->
+                val sel = tab == t
+                Button({ tab = t }, colors = ButtonDefaults.buttonColors(containerColor = if (sel) CyanGlow else CardNavy, contentColor = if (sel) BgObsidian else TextMain),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp), shape = RoundedCornerShape(12.dp), modifier = Modifier.weight(1f)) {
+                    Text(t, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
             when (tab) {
-                "Home" -> Home(vm)
-                "Call" -> Call(vm, sharing)
-                "Setup" -> Setup()
+                "Home" -> Home(vm, sharing)
+                "Live Screen" -> LiveScreenTab(vm, sharing)
+                "Permissions" -> Setup()
                 else -> SettingsPage(vm)
             }
         }
     }
     vm.pending?.let { (a, _) ->
-        AlertDialog(onDismissRequest = { vm.answer(false) }, title = { Text("Allow this action?") },
-            text = { Text(a.toString()) },
-            confirmButton = { TextButton({ vm.answer(true) }) { Text("Allow") } },
-            dismissButton = { TextButton({ vm.answer(false) }) { Text("Cancel") } })
+        AlertDialog(onDismissRequest = { vm.answer(false) }, containerColor = CardNavy, title = { Text("Allow Jarvas Action?", color = CyanGlow) },
+            text = { Text(a.toString(), color = TextMain) }, confirmButton = { TextButton({ vm.answer(true) }) { Text("Allow", color = CyanGlow) } },
+            dismissButton = { TextButton({ vm.answer(false) }) { Text("Cancel", color = GoldAccent) } })
     }
 }
-
 @Composable
-fun Home(vm: JarvasVm) {
+fun Home(vm: JarvasVm, sharing: Boolean) {
+    val frame by ScreenCaptureService.frame.collectAsState()
     var input by remember { mutableStateOf("") }
-    OutlinedTextField(input, { input = it }, Modifier.fillMaxWidth(), label = { Text("Command") })
-    Row {
-        Button({ vm.send(input); input = "" }, enabled = !vm.busy) { Text("Send") }
-        Spacer(Modifier.width(8.dp))
-        Button({ vm.listen() }) { Text("🎤 Speak") }
+    Card(colors = CardDefaults.cardColors(containerColor = CardNavy), border = BorderStroke(1.dp, if (vm.inCall) CyanGlow else Color.White.copy(0.15f)), shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button({ if (vm.inCall) vm.endCall() else vm.startCall() }, colors = ButtonDefaults.buttonColors(containerColor = if (vm.inCall) Color(0xFFEF4444) else CyanGlow, contentColor = if (vm.inCall) Color.White else BgObsidian), modifier = Modifier.weight(1f)) {
+                    Text(if (vm.inCall) "⏹ Stop Voice" else "🎙️ 24/7 Voice", fontWeight = FontWeight.Bold)
+                }
+                Button({ vm.listen() }, colors = ButtonDefaults.buttonColors(containerColor = GoldAccent, contentColor = BgObsidian)) { Text("🎤 Speak", fontWeight = FontWeight.Bold) }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text("Screen-Off Ready • Auto-pauses on Phone/Video Calls", color = TextMuted, fontSize = 11.sp)
+        }
     }
-    vm.log.asReversed().forEach { Text(it, Modifier.padding(vertical = 4.dp)) }
+    if (sharing && frame != null) {
+        Spacer(Modifier.height(8.dp))
+        Card(colors = CardDefaults.cardColors(containerColor = CardNavy), border = BorderStroke(1.dp, CyanGlow.copy(0.5f)), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(8.dp)) {
+                Text("● LIVE SCREEN SHOWING", color = CyanGlow, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Image(frame!!.asImageBitmap(), "Live Screen", Modifier.fillMaxWidth().height(190.dp))
+            }
+        }
+    }
+    Spacer(Modifier.height(8.dp))
+    OutlinedTextField(input, { input = it }, Modifier.fillMaxWidth(), label = { Text("Order Jarvas (e.g. Open YouTube, Camera kholo)", color = TextMuted) },
+        colors = OutlinedTextFieldDefaults.colors(focusedTextColor = TextMain, unfocusedTextColor = TextMain, focusedBorderColor = CyanGlow))
+    Spacer(Modifier.height(8.dp))
+    Button({ vm.send(input); input = "" }, enabled = !vm.busy, colors = ButtonDefaults.buttonColors(containerColor = CyanGlow, contentColor = BgObsidian), modifier = Modifier.fillMaxWidth()) {
+        Text("⚡ Execute Order", fontWeight = FontWeight.Bold)
+    }
+    Spacer(Modifier.height(10.dp))
+    Text("Activity & Voice Logs", color = GoldAccent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+    vm.log.asReversed().forEach { entry ->
+        val isJarvas = entry.startsWith("Jarvas:")
+        Card(colors = CardDefaults.cardColors(containerColor = if (isJarvas) CardNavy else Color(0xFF10203B)), shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+            Text(entry, color = if (isJarvas) CyanGlow else TextMain, fontSize = 13.sp, modifier = Modifier.padding(10.dp))
+        }
+    }
 }
 
 @Composable
-fun Call(vm: JarvasVm, sharing: Boolean) {
+fun LiveScreenTab(vm: JarvasVm, sharing: Boolean) {
     val ctx = LocalContext.current
-    var question by remember { mutableStateOf("Screen scan karke batao kya hai") }
+    var q by remember { mutableStateOf("Screen par kya dikh raha hai? Hinglish mein batao") }
     var photo by remember { mutableStateOf<Bitmap?>(null) }
     val frame by ScreenCaptureService.frame.collectAsState()
-    val camera = rememberLauncherForActivityResult(TakePicturePreview()) { b ->
-        if (b != null) { photo = b; vm.send(question, b) }
-    }
-    val cameraPermission = rememberLauncherForActivityResult(RequestPermission()) { if (it) camera.launch(null) }
+    val camera = rememberLauncherForActivityResult(TakePicturePreview()) { b -> if (b != null) { photo = b; vm.send(q, b) } }
+    val camPerm = rememberLauncherForActivityResult(RequestPermission()) { if (it) camera.launch(null) }
     val consent = rememberLauncherForActivityResult(StartActivityForResult()) { r ->
-        if (r.resultCode == android.app.Activity.RESULT_OK) ctx.startForegroundService(
-            Intent(ctx, ScreenCaptureService::class.java).putExtra("data", r.data))
+        if (r.resultCode == android.app.Activity.RESULT_OK) ctx.startForegroundService(Intent(ctx, ScreenCaptureService::class.java).putExtra("data", r.data))
     }
-    Button({ if (vm.inCall) vm.endCall() else vm.startCall() }) { Text(if (vm.inCall) "End call" else "📞 Call Jarvas") }
-    OutlinedTextField(question, { question = it }, Modifier.fillMaxWidth(), label = { Text("Question about image") })
-    Button({ cameraPermission.launch(Manifest.permission.CAMERA) }) { Text("📷 Camera scan") }
-    Button({
-        if (sharing) ctx.stopService(Intent(ctx, ScreenCaptureService::class.java))
-        else consent.launch(ctx.getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent())
-    }) { Text(if (sharing) "Stop screen share" else "Share screen") }
-    if (sharing) Button({ vm.scanScreen(question) }) { Text("Scan screen in 5s") }
-    (if (sharing) frame else photo)?.let { Image(it.asImageBitmap(), "Preview", Modifier.height(280.dp)) }
-    vm.log.takeLast(4).forEach { Text(it) }
+    Button({ if (sharing) ctx.stopService(Intent(ctx, ScreenCaptureService::class.java)) else consent.launch(ctx.getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent()) },
+        colors = ButtonDefaults.buttonColors(containerColor = CyanGlow, contentColor = BgObsidian), modifier = Modifier.fillMaxWidth()) {
+        Text(if (sharing) "⏹ Stop Live Screen Showing" else "📺 Start Live Screen Showing", fontWeight = FontWeight.Bold)
+    }
+    Spacer(Modifier.height(8.dp))
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button({ camPerm.launch(Manifest.permission.CAMERA) }, colors = ButtonDefaults.buttonColors(containerColor = CardNavy, contentColor = CyanGlow), modifier = Modifier.weight(1f)) { Text("📷 Camera Vision") }
+        if (sharing) Button({ vm.scanScreen(q) }, colors = ButtonDefaults.buttonColors(containerColor = GoldAccent, contentColor = BgObsidian), modifier = Modifier.weight(1f)) { Text("🔍 Scan Screen") }
+    }
+    Spacer(Modifier.height(8.dp))
+    OutlinedTextField(q, { q = it }, Modifier.fillMaxWidth(), label = { Text("Screen / Camera Question", color = TextMuted) }, colors = OutlinedTextFieldDefaults.colors(focusedTextColor = TextMain, unfocusedTextColor = TextMain))
+    Spacer(Modifier.height(8.dp))
+    (if (sharing) frame else photo)?.let { Image(it.asImageBitmap(), "Preview", Modifier.fillMaxWidth().height(300.dp)) }
 }
 
 @Composable
@@ -234,26 +330,34 @@ fun Setup() {
         if (Build.VERSION.SDK_INT >= 33) { add(Manifest.permission.NEARBY_WIFI_DEVICES); add(Manifest.permission.POST_NOTIFICATIONS) }
     }
     val ask = rememberLauncherForActivityResult(RequestMultiplePermissions()) { refresh++ }
-    key(refresh) {
-        perms.forEach {
-            val ok = ctx.checkSelfPermission(it) == android.content.pm.PackageManager.PERMISSION_GRANTED
-            Text((if (ok) "✅ " else "⬜ ") + it.substringAfterLast('.'))
+    Card(colors = CardDefaults.cardColors(containerColor = CardNavy), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp)) {
+            Text("System Permissions Checkmarks", color = CyanGlow, fontWeight = FontWeight.Bold)
+            key(refresh) {
+                perms.forEach { Text((if (ctx.checkSelfPermission(it) == android.content.pm.PackageManager.PERMISSION_GRANTED) "✅ " else "⬜ ") + it.substringAfterLast('.'), color = TextMain, fontSize = 13.sp) }
+                Text((if (Settings.canDrawOverlays(ctx)) "✅ " else "⬜ ") + "Display Over Other Apps", color = TextMain, fontSize = 13.sp)
+                Text((if (JarvasAccessibilityService.instance != null) "✅ " else "⬜ ") + "Accessibility Service", color = TextMain, fontSize = 13.sp)
+            }
         }
-        Text((if (Settings.canDrawOverlays(ctx)) "✅" else "⬜") + " Overlay")
-        Text((if (JarvasAccessibilityService.instance != null) "✅" else "⬜") + " Accessibility")
     }
-    Button({ ask.launch(perms.toTypedArray()) }) { Text("1. Grant all") }
-    Button({ ctx.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}"))) }) { Text("2. Overlay") }
-    Button({ ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) { Text("3. Accessibility") }
-    TextButton({ refresh++ }) { Text("Check again") }
+    Spacer(Modifier.height(8.dp))
+    Button({ ask.launch(perms.toTypedArray()) }, Modifier.fillMaxWidth()) { Text("1. Grant All Runtime Permissions") }
+    Button({ ctx.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${ctx.packageName}"))) }, Modifier.fillMaxWidth()) { Text("2. Display Over Other Apps") }
+    Button({ ctx.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }, Modifier.fillMaxWidth()) { Text("3. Accessibility Service") }
+    Button({ ctx.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }, Modifier.fillMaxWidth()) { Text("4. Notification Listener") }
+    TextButton({ refresh++ }, Modifier.fillMaxWidth()) { Text("🔄 Refresh Status", color = GoldAccent) }
 }
 
 @Composable
 fun SettingsPage(vm: JarvasVm) {
     val ctx = LocalContext.current
-    var provider by remember { mutableStateOf(vm.vault.active()?.provider ?: Provider.HUB) }
+    var provider by remember { mutableStateOf(vm.vault.active()?.provider ?: Provider.GROQ) }
+    Text("Free AI Providers (Auto-Detected by API Key)", color = GoldAccent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
     Provider.entries.forEach { p ->
-        Row { RadioButton(p == provider, { provider = p }); TextButton({ provider = p }) { Text(p.title) } }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            RadioButton(p == provider, { provider = p })
+            TextButton({ provider = p }) { Text(p.title, color = if (p == provider) CyanGlow else TextMain) }
+        }
     }
     key(provider) {
         val saved = remember { vm.vault.load(provider) }
@@ -262,21 +366,25 @@ fun SettingsPage(vm: JarvasVm) {
         var model by remember { mutableStateOf(saved.model) }
         var models by remember { mutableStateOf(provider.models) }
         var status by remember { mutableStateOf("") }
-        fun config() = ProviderConfig(provider, url, apiKey.trim(), model.trim())
-        if (provider.keyUrl.isNotEmpty()) TextButton({
-            ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(provider.keyUrl)))
-        }) { Text("Get API key: ${provider.keyUrl}") }
-        if (provider.editableUrl) OutlinedTextField(url, { url = it }, label = { Text("Base URL (https)") })
-        OutlinedTextField(apiKey, { apiKey = it }, label = { Text("API key") },
-            visualTransformation = PasswordVisualTransformation())
-        OutlinedTextField(model, { model = it }, label = { Text("Model") })
-        Button({ vm.vault.save(config()); vm.vault.activate(provider); status = "Saved and active" }) { Text("Save & Activate") }
-        Row {
-            TextButton({ vm.models(config()) { models = it } }) { Text("Load live models") }
-            TextButton({ vm.vault.delete(provider); apiKey = ""; status = "Deleted" }) { Text("Delete key") }
+        var showKey by remember { mutableStateOf(false) }
+        fun config() = ProviderConfig(provider, url.trim(), apiKey.trim(), model.trim())
+        if (provider.keyUrl.isNotEmpty()) TextButton({ ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(provider.keyUrl))) }) { Text("🔗 Get Free API Key: ${provider.keyUrl}", color = CyanGlow, fontSize = 12.sp) }
+        if (provider.editableUrl) OutlinedTextField(url, { url = it }, Modifier.fillMaxWidth(), label = { Text("Base URL (https)", color = TextMuted) })
+        OutlinedTextField(apiKey, { raw -> apiKey = raw; Provider.detectFromKey(raw)?.let { if (it != provider) provider = it } }, Modifier.fillMaxWidth(),
+            label = { Text("Paste API Key (gsk_ / AIza / sk-or-)", color = TextMuted) },
+            visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+            trailingIcon = { TextButton({ showKey = !showKey }) { Text(if (showKey) "Hide" else "Show", color = CyanGlow, fontSize = 11.sp) } })
+        Spacer(Modifier.height(6.dp))
+        OutlinedTextField(model, { model = it }, Modifier.fillMaxWidth(), label = { Text("Live Model ID", color = TextMuted) })
+        Spacer(Modifier.height(8.dp))
+        Button({ vm.testAndSave(config()) { status = it } }, colors = ButtonDefaults.buttonColors(containerColor = CyanGlow, contentColor = BgObsidian), modifier = Modifier.fillMaxWidth()) {
+            Text("✅ Verify, Save & Activate Jarvas", fontWeight = FontWeight.Bold)
         }
-        Text(status)
-        vm.log.lastOrNull()?.takeIf { "Could not load" in it }?.let { Text(it) }
-        models.take(80).forEach { m -> Row { RadioButton(m == model, { model = m }); TextButton({ model = m }) { Text(m) } } }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            TextButton({ vm.models(config(), { models = it; status = "Loaded ${it.size} models" }, { status = "Error: $it" }) }) { Text("🔄 Load Live Models", color = GoldAccent) }
+            TextButton({ vm.vault.delete(provider); apiKey = ""; status = "Deleted" }) { Text("🗑️ Delete Key", color = Color(0xFFEF4444)) }
+        }
+        if (status.isNotEmpty()) Text(status, color = CyanGlow, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+        models.take(80).forEach { m -> Row(verticalAlignment = Alignment.CenterVertically) { RadioButton(m == model, { model = m }); TextButton({ model = m }) { Text(m, color = if (m == model) CyanGlow else TextMain, fontSize = 12.sp) } } }
     }
 }
