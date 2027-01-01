@@ -227,7 +227,7 @@ fun App(vm: JarvasVm = viewModel()) {
         }
         Spacer(Modifier.height(10.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("Home", "Live Screen", "Permissions", "AI Keys").forEach { t ->
+            listOf("Home", "Live Screen", "Social Studio", "Permissions", "AI Keys").forEach { t ->
                 val sel = tab == t
                 Button({ tab = t }, colors = ButtonDefaults.buttonColors(containerColor = if (sel) CyanGlow else CardNavy, contentColor = if (sel) BgObsidian else TextMain),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp), shape = RoundedCornerShape(12.dp), modifier = Modifier.weight(1f)) {
@@ -240,6 +240,7 @@ fun App(vm: JarvasVm = viewModel()) {
             when (tab) {
                 "Home" -> Home(vm, sharing)
                 "Live Screen" -> LiveScreenTab(vm, sharing)
+                "Social Studio" -> SocialCreatorStudio(vm)
                 "Permissions" -> Setup()
                 else -> SettingsPage(vm)
             }
@@ -386,5 +387,90 @@ fun SettingsPage(vm: JarvasVm) {
         }
         if (status.isNotEmpty()) Text(status, color = CyanGlow, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         models.take(80).forEach { m -> Row(verticalAlignment = Alignment.CenterVertically) { RadioButton(m == model, { model = m }); TextButton({ model = m }) { Text(m, color = if (m == model) CyanGlow else TextMain, fontSize = 12.sp) } } }
+    }
+}
+
+@Composable
+fun SocialCreatorStudio(vm: JarvasVm) {
+    val ctx = LocalContext.current
+    val prefs = remember { ctx.getSharedPreferences("jarvas_social", android.content.Context.MODE_PRIVATE) }
+    var ytChannel by remember { mutableStateOf(prefs.getString("yt_channel", "") ?: "") }
+    var ytApiKey by remember { mutableStateOf(prefs.getString("yt_key", "") ?: "") }
+    var instaUser by remember { mutableStateOf(prefs.getString("ig_user", "") ?: "") }
+    var snapUser by remember { mutableStateOf(prefs.getString("snap_user", "") ?: "") }
+    var thumbTitle by remember { mutableStateOf("JARVAS 10.30.1 AI") }
+    var status by remember { mutableStateOf("") }
+
+    val videoPicker = rememberLauncherForActivityResult(GetContent()) { uri ->
+        if (uri != null) {
+            status = "Video selected! Opening in system/editor..."
+            vm.say("Video load ho gayi hai. AI title aur thumbnail ready hai.")
+            runCatching {
+                ctx.startActivity(Intent(Intent.ACTION_EDIT).setDataAndType(uri, "video/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+            }.onFailure {
+                ctx.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "video/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+            }
+        }
+    }
+
+    Card(colors = CardDefaults.cardColors(containerColor = CardNavy), border = BorderStroke(1.dp, CyanGlow.copy(0.4f)), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp)) {
+            Text("🔗 Connect YouTube, Instagram & Snapchat", color = CyanGlow, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            Spacer(Modifier.height(6.dp))
+            OutlinedTextField(ytChannel, { ytChannel = it }, Modifier.fillMaxWidth(), label = { Text("YouTube Channel Handle / ID", color = TextMuted) },
+                colors = OutlinedTextFieldDefaults.colors(focusedTextColor = TextMain, unfocusedTextColor = TextMain))
+            OutlinedTextField(ytApiKey, { ytApiKey = it }, Modifier.fillMaxWidth(), label = { Text("YouTube Data API v3 Key (Optional)", color = TextMuted) },
+                colors = OutlinedTextFieldDefaults.colors(focusedTextColor = TextMain, unfocusedTextColor = TextMain))
+            OutlinedTextField(instaUser, { instaUser = it }, Modifier.fillMaxWidth(), label = { Text("Instagram Username (@handle)", color = TextMuted) },
+                colors = OutlinedTextFieldDefaults.colors(focusedTextColor = TextMain, unfocusedTextColor = TextMain))
+            OutlinedTextField(snapUser, { snapUser = it }, Modifier.fillMaxWidth(), label = { Text("Snapchat Username", color = TextMuted) },
+                colors = OutlinedTextFieldDefaults.colors(focusedTextColor = TextMain, unfocusedTextColor = TextMain))
+            Spacer(Modifier.height(8.dp))
+            Button({
+                prefs.edit().putString("yt_channel", ytChannel).putString("yt_key", ytApiKey).putString("ig_user", instaUser).putString("snap_user", snapUser).apply()
+                status = "✅ Social Accounts Connected & Saved!"
+                vm.say("YouTube, Instagram aur Snapchat accounts Jarvas se connect ho gaye hain")
+            }, colors = ButtonDefaults.buttonColors(containerColor = CyanGlow, contentColor = BgObsidian), modifier = Modifier.fillMaxWidth()) {
+                Text("Save & Connect Accounts", fontWeight = FontWeight.Bold)
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Button({ vm.send("Analyze my YouTube channel $ytChannel and suggest viral video titles & tags") }, Modifier.weight(1f)) { Text("📊 Scan YT", fontSize = 11.sp) }
+                Button({ vm.send("Analyze Instagram @$instaUser & Snapchat @$snapUser growth & reel ideas") }, Modifier.weight(1f)) { Text("📸 Scan IG/Snap", fontSize = 11.sp) }
+            }
+        }
+    }
+
+    Spacer(Modifier.height(10.dp))
+
+    Card(colors = CardDefaults.cardColors(containerColor = CardNavy), border = BorderStroke(1.dp, GoldAccent.copy(0.5f)), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp)) {
+            Text("🎬 Video Editor & AI Thumbnail Maker", color = GoldAccent, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+            Spacer(Modifier.height(6.dp))
+            OutlinedTextField(thumbTitle, { thumbTitle = it }, Modifier.fillMaxWidth(), label = { Text("Thumbnail Text Title", color = TextMuted) },
+                colors = OutlinedTextFieldDefaults.colors(focusedTextColor = TextMain, unfocusedTextColor = TextMain))
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button({ videoPicker.launch("video/*") }, colors = ButtonDefaults.buttonColors(containerColor = CyanGlow, contentColor = BgObsidian), modifier = Modifier.weight(1f)) {
+                    Text("✂️ Edit Video", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+                Button({
+                    val bmp = Bitmap.createBitmap(1280, 720, Bitmap.Config.ARGB_8888)
+                    val c = android.graphics.Canvas(bmp)
+                    c.drawColor(android.graphics.Color.parseColor("#040914"))
+                    val p = android.graphics.Paint().apply { color = android.graphics.Color.parseColor("#00F0FF"); textSize = 84f; isFakeBoldText = true }
+                    c.drawText(thumbTitle.take(24), 80f, 340f, p)
+                    p.color = android.graphics.Color.parseColor("#FFD166"); p.textSize = 44f
+                    c.drawText("JARVAS 10.30.1 • Powered by Jilowa", 80f, 440f, p)
+                    val out = java.io.File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_PICTURES), "Jarvas_Thumb_${System.currentTimeMillis()}.png")
+                    runCatching { out.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) } }
+                    status = "✅ Thumbnail Saved: ${out.name}"
+                    vm.say("HD Thumbnail ban kar Pictures folder mein save ho gaya hai")
+                }, colors = ButtonDefaults.buttonColors(containerColor = GoldAccent, contentColor = BgObsidian), modifier = Modifier.weight(1f)) {
+                    Text("🖼️ Make Thumbnail", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+            }
+            if (status.isNotEmpty()) { Spacer(Modifier.height(6.dp)); Text(status, color = CyanGlow, fontSize = 12.sp) }
+        }
     }
 }
