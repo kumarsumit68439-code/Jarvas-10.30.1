@@ -165,7 +165,7 @@ fun App(vm: JarvasVm = viewModel()) {
     var tab by remember { mutableStateOf("Home") }
     val sharing by ScreenCaptureService.active.collectAsState()
     Column(Modifier.safeDrawingPadding().padding(12.dp)) {
-        Text("Jarvas 10.30.1 | " + (vm.vault.active()?.provider?.title ?: "Offline"))
+        Text("Jarvas 10.30.1 • Powered by Jilowa | " + (vm.vault.active()?.provider?.title ?: "Offline"))
         Text("Accessibility: ${if (JarvasAccessibilityService.instance != null) "ON" else "off"} | Screen: ${if (sharing) "SHARING" else "off"}")
         Row { listOf("Home", "Call", "Setup", "Settings").forEach { t -> TextButton({ tab = t }) { Text(t) } } }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
